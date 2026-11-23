@@ -107,6 +107,12 @@ export const api = {
   swipe: (payload) => (isLocalEngine() ? local.swipe(payload.serial, payload) : http.swipe(payload)),
   drag: (payload) => (isLocalEngine() ? local.drag(payload) : http.drag(payload)),
   key: (serial, key) => (isLocalEngine() ? local.key(serial, key) : http.key(serial, key)),
+  /** 读设备剪贴板：{ ok, text } */
+  clipboardRead: (serial) =>
+    isLocalEngine() ? local.clipboardRead(serial) : http.clipboard(serial, 'read'),
+  /** 把文本送到设备（注入当前输入框）：{ ok, mode, ascii } */
+  clipboardWrite: (serial, text) =>
+    isLocalEngine() ? local.clipboardWrite(serial, text) : http.clipboard(serial, 'write', text),
   screen: (serial, action) => (isLocalEngine() ? local.screen(serial, action) : http.screen(serial, action)),
   uploadImage: (payload) => (isLocalEngine() ? local.uploadImage(payload) : http.uploadImage(payload)),
   /** 弹浏览器的 USB 授权框（只有 USB 直连引擎用得到） */

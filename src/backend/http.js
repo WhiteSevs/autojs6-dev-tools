@@ -64,6 +64,8 @@ export const http = {
   swipe: (payload) => post('/api/swipe', payload),
   drag: (payload) => post('/api/drag', payload),
   key: (serial, key) => post('/api/key', { serial, key }),
+  /** 剪贴板共享：action='read' 取设备剪贴板文本，action='write' 把文本注入设备 */
+  clipboard: (serial, action, text) => post('/api/clipboard', { serial, action, text }),
   screen: (serial, action) => post('/api/screen', { serial, action }),
   uploadImage: (payload) => post('/api/image', payload),
   snapshotUrl: (serial, scale = 1) =>

@@ -7,6 +7,7 @@
 import { env as buildEnv } from '../status.js'
 import * as adb from './adb.js'
 import { capturePng } from './capture.js'
+import * as deviceClipboard from './clipboard.js'
 import { DEMO_SCREEN, DEMO_SERIAL } from './demo.js'
 import { getCachedInfo, INFO_SHELL_CMD, parseDeviceInfo, setCachedInfo } from './info.js'
 import { cachedImageData, clearFrames, getFrame, getImage, latestFrame, storeImage } from './store.js'
@@ -255,8 +256,26 @@ const KEY_CODES = {
   dpad_center: 23,
 }
 
+/**
+ * 复制 / 粘贴必须发「组合键」：KEYCODE_COPY(278) / KEYCODE_PASTE(279) 只有极少数 app 处理，
+ * 真机上实测发 279 对输入框毫无反应，而 Ctrl+V 能直接粘出内容（TextView 认硬件键盘快捷键）。
+ * `input keycombination` 是 Android 12 才有的子命令，老系统退化成单发键码。
+ * 和服务端 KEY_COMBOS 保持一致。
+ */
+const KEY_COMBOS = {
+  copy: { codes: [113, 31], fallback: 278 },
+  paste: { codes: [113, 50], fallback: 279 },
+}
+
 export async function key(serial, name) {
   if (serial === DEMO_SERIAL) return { ok: true, message: `演示模式：已模拟按键 ${name}` }
+  const combo = KEY_COMBOS[name]
+  if (combo) {
+    const r = await adb.exec(serial, `input keycombination ${combo.codes.join(' ')}`)
+    if (r.code === 0 && !/unknown|usage|invalid/i.test(r.text)) return { ok: true, message: `combo ${name}` }
+    const fallback = await adb.exec(serial, `input keyevent ${combo.fallback}`)
+    return { ok: fallback.code === 0, message: fallback.text.trim() || `key ${name}` }
+  }
   const code = KEY_CODES[name] ?? Number(name)
   if (!Number.isFinite(code)) throw new Error(`未知按键：${name}`)
   const r = await adb.exec(serial, `input keyevent ${code}`)
@@ -269,6 +288,17 @@ export async function screen(serial, action) {
   }
   if (action !== 'lock' && action !== 'unlock') throw new Error('action 只能是 lock 或 unlock')
   return screenPower(serial, action)
+}
+
+/** 剪贴板共享：读设备剪贴板 / 把文本注入设备（Android 10+ 写不了设备剪贴板） */
+export async function clipboardRead(serial) {
+  if (serial === DEMO_SERIAL) throw new Error('演示模式没有剪贴板')
+  return deviceClipboard.read(serial)
+}
+
+export async function clipboardWrite(serial, text) {
+  if (serial === DEMO_SERIAL) throw new Error('演示模式没有剪贴板')
+  return deviceClipboard.write(serial, text)
 }
 
 /* ------------------------------ 供引擎切换复用 ------------------------------ */

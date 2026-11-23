@@ -1,5 +1,6 @@
 import { WebSocketServer } from 'ws'
 import { runAdb } from './adb.js'
+import { readClipboard, writeClipboard } from './clipboard.js'
 import * as engine from './engine.js'
 import {
   cropRegion,
@@ -749,6 +750,24 @@ async function handleApi(req, res, url) {
     if (body.serial === DEMO_SERIAL) return sendJson(res, { ok: true, message: `演示模式：已模拟按键 ${body.key}` })
     const r = await engine.current().key(body.serial, body.key)
     return sendJson(res, { ok: r.ok, message: r.message || `key ${body.key}` })
+  }
+
+  // 剪贴板共享：读走 IClipboard 的 binder 事务，写只能把文本注入当前输入框
+  if (p === '/api/clipboard' && req.method === 'POST') {
+    const body = await readBody(req)
+    const serial = String(body.serial || '').trim()
+    if (!serial) return sendJson(res, { ok: false, error: '缺少 serial' }, 400)
+    if (serial === DEMO_SERIAL) return sendJson(res, { ok: false, error: '演示模式没有剪贴板' }, 400)
+    try {
+      if (body.action === 'write') {
+        const text = String(body.text ?? '')
+        if (!text) return sendJson(res, { ok: true, mode: 'input', ascii: true, chunks: 0 })
+        return sendJson(res, await writeClipboard(engine.current(), serial, text))
+      }
+      return sendJson(res, await readClipboard(engine.current(), serial))
+    } catch (err) {
+      return sendJson(res, { ok: false, error: err.message || String(err) })
+    }
   }
 
   // 锁屏 / 解锁屏幕（解锁最多送到解锁页：设了密码 / 图案的设备系统不允许免密切断）

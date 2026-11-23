@@ -33,7 +33,24 @@ export async function copyImageToClipboard(pending) {
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })])
 }
 
+/**
+ * 监听「本页复制了什么」。
+ * 页面内的复制（代码 / 坐标 / 颜色）不经过剪贴板权限，剪贴板共享靠它把内容推给真机。
+ */
+const copyListeners = new Set()
+
+export function onClipboardCopy(fn) {
+  copyListeners.add(fn)
+  return () => copyListeners.delete(fn)
+}
+
 export async function copyText(text) {
+  const ok = await writeText(text)
+  if (ok) for (const fn of copyListeners) fn(text)
+  return ok
+}
+
+async function writeText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text)

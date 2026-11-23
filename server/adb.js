@@ -312,6 +312,17 @@ export const KEY_CODES = {
 }
 
 /**
+ * 复制 / 粘贴必须发「组合键」，不能发 KEYCODE_COPY(278) / KEYCODE_PASTE(279)：
+ * 后两个键码只有极少数 app 自己处理，真机上实测（Android 15 的输入框）发 279 毫无反应，
+ * 而 Ctrl+V 能直接粘出内容 —— 因为 TextView / Editor 认的是硬件键盘那条快捷键通路。
+ * `input keycombination` 是 Android 12 才有的子命令，老系统退化成单发键码。
+ */
+const KEY_COMBOS = {
+  copy: { codes: [113, 31], fallback: 278 }, // Ctrl + C
+  paste: { codes: [113, 50], fallback: 279 }, // Ctrl + V
+}
+
+/**
  * 开一条常驻 shell 通道（远程触控用）。
  * 调用方拿到的是 ChildProcess，stdin / stdout / stderr / kill / close
  * 与 `spawn(adb …)` 完全一致 —— 这样换连接引擎时上层逻辑不用改。
@@ -325,6 +336,18 @@ export function openShell(serial) {
 }
 
 export async function shellKey(serial, key) {
+  const combo = KEY_COMBOS[key]
+  if (combo) {
+    const r = await runAdb(['-s', serial, 'shell', 'input', 'keycombination', ...combo.codes.map(String)], {
+      timeout: 12000,
+    })
+    // Android 12 以下没有 keycombination：退回单发键码（能不能生效取决于 app）
+    if (r.code === 0 && !/unknown|usage|invalid/i.test(r.stderr)) return { ok: true, message: '' }
+    const fallback = await runAdb(['-s', serial, 'shell', 'input', 'keyevent', String(combo.fallback)], {
+      timeout: 12000,
+    })
+    return { ok: fallback.code === 0, message: fallback.stderr.trim() }
+  }
   const code = KEY_CODES[key] ?? Number(key)
   if (!Number.isFinite(code)) throw new Error(`未知按键：${key}`)
   const r = await runAdb(['-s', serial, 'shell', 'input', 'keyevent', String(code)], { timeout: 12000 })

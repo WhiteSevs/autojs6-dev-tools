@@ -1642,8 +1642,8 @@ function onGlobalKeydown(e) {
   const mod = e.ctrlKey || e.metaKey
 
   // 实时点击期间：键盘直接打在真机上（Esc 返回、⌫ 退格、Del 删除、空格、F1~F3 音量）。
-  // 这里必须 !mod && !alt —— Ctrl+S / Ctrl+C 与 Alt 平移都还要正常用；Shift 不拦，
-  // Shift+删除就是「删」，交给真机自己判断。
+  // 这里必须 !mod && !alt —— Ctrl+S 保存、Alt 平移都还要正常用，Ctrl+C / Ctrl+V 在下面单独处理
+  // （实时点击下让位给真机的复制 / 粘贴）；Shift 不拦，Shift+删除就是「删」，交给真机自己判断。
   if (liveTouch.value && !mod && !e.altKey) {
     // e.key 会随输入法 / 键盘布局变（中文输入法激活时可能给 'Process'），
     // 再拿 e.code 兜一层：F1~F3 与 Space 的 code 跟布局无关，永远认得出
@@ -1657,6 +1657,24 @@ function onGlobalKeydown(e) {
         lastLiveKeyAt = now
         sendDeviceKey(mapped)
       }
+      return
+    }
+  }
+
+  // 实时点击期间 Ctrl / ⌘ + C / V 映射成真机的「复制」「粘贴」：
+  // 远端没有别的办法触发这两个动作（长按菜单得精确点坐标），而真机复制完的内容
+  // 正好能被「剪贴板共享」同步回本机，两头就接上了。
+  // 唯一例外：本页已经选中了文字，那还是浏览器自己的复制（侧栏的代码 / 坐标要能拿出去）。
+  if (liveTouch.value && mod && !e.altKey && !e.shiftKey) {
+    const hasSelection = (window.getSelection()?.toString() || '').length > 0
+    if (key === 'c' && !hasSelection) {
+      e.preventDefault()
+      if (!e.repeat) sendDeviceKey({ key: 'copy', label: '复制' })
+      return
+    }
+    if (key === 'v') {
+      e.preventDefault()
+      if (!e.repeat) sendDeviceKey({ key: 'paste', label: '粘贴' })
       return
     }
   }
@@ -1717,6 +1735,9 @@ function onGlobalKeyup(e) {
  */
 function onGlobalPaste(e) {
   if (mode.value !== 'region') return
+  // 实时点击期间 Ctrl+V 已经映射成真机的「粘贴」（见 onGlobalKeydown），别再顺手拿
+  // 剪贴板里的坐标去框选 —— 否则一次粘贴既打到真机又改了选区
+  if (liveTouch.value) return
   if (isTypingTarget(e.target)) return
   const text = e.clipboardData?.getData('text') || ''
   if (!text.trim()) return

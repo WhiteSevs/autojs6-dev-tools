@@ -82,7 +82,40 @@
       <div v-if="liveTouch" class="touch-tips">
         按下 = 按下 · 拖动实时跟随 · 松开 = 抬起<br />
         键盘：<b>Esc</b> 返回 · <b>⌫</b> 退格 · <b>Del</b> 删除 · <b>空格</b> 空格<br />
+        <b>Ctrl+C</b> 复制 · <b>Ctrl+V</b> 粘贴（作用于真机）<br />
         <b>F1</b> 静音 · <b>F2</b> 音量- · <b>F3</b> 音量+
+      </div>
+
+      <div v-if="liveTouch" class="clip-block" :class="{ on: clipOn }">
+        <div class="clip-head">
+          <span class="clip-title">
+            <el-icon><DocumentCopy /></el-icon>
+            剪贴板共享
+          </span>
+          <el-switch v-model="clipOn" size="small" />
+        </div>
+        <template v-if="clipOn">
+          <div class="clip-row">
+            <span class="clip-side">设备 → 本机</span>
+            <span class="clip-state">{{ stateText }}</span>
+            <el-button size="small" text @click="pull({ force: true })">读一次</el-button>
+          </div>
+          <div v-if="previewFull" class="clip-preview">
+            <span class="mono">{{ preview }}</span>
+            <el-button size="small" text title="把这段文本再复制一次" @click="copyPreview">复制</el-button>
+          </div>
+          <div class="clip-row">
+            <span class="clip-side">本机 → 设备</span>
+            <span class="clip-state">{{ localBlocked ? '读剪贴板未授权' : '复制后自动发送' }}</span>
+            <el-button size="small" text @click="sendLocal">发送剪贴板</el-button>
+          </div>
+          <div v-if="notice" class="clip-tip">{{ notice }}</div>
+          <div v-if="clipError" class="clip-tip error">{{ clipError }}</div>
+          <div class="clip-tip muted">
+            设备上复制的内容会自动写进本机剪贴板；反方向受 Android 限制，只能把文本注入设备当前输入框（仅英文 / 数字），
+            中文请在设备上手动粘贴。
+          </div>
+        </template>
       </div>
     </div>
 
@@ -94,9 +127,10 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, downloadBlob, shotBlob } from '../api'
+import { api, copyText, downloadBlob, shotBlob } from '../api'
+import { useClipboardSync } from '../composables/useClipboardSync'
 
 const props = defineProps({
   serial: { type: String, default: '' },
@@ -115,6 +149,49 @@ const saving = ref(false)
 
 function toggleLiveTouch() {
   emit('update:liveTouch', !props.liveTouch)
+}
+
+/* ------------------------------ 剪贴板共享 ------------------------------ */
+const CLIP_KEY = 'autojs6.clipShare.v1'
+const clipOn = ref(localStorage.getItem(CLIP_KEY) !== '0')
+/** 只有「实时点击」开着的时候才有剪贴板共享可言：此时画面实时，用户正在操作真机 */
+const clipEnabled = computed(() => props.liveTouch && clipOn.value && !isDemo.value)
+
+watch(clipOn, (value) => localStorage.setItem(CLIP_KEY, value ? '1' : '0'))
+
+const {
+  preview,
+  previewFull,
+  lastFrom,
+  lastAt,
+  error: clipError,
+  notice,
+  localBlocked,
+  pull,
+  readLocalNow,
+} = useClipboardSync({ serial: computed(() => props.serial), enabled: clipEnabled })
+
+const stateText = computed(() => {
+  if (!previewFull.value) return '等待内容…'
+  // 方向左边那列已经写了，这里只补字数和时间
+  const time = new Date(lastAt.value).toLocaleTimeString('zh-CN', { hour12: false })
+  const sent = lastFrom.value === 'local' ? ' · 已发送' : ''
+  return `${previewFull.value.length} 字 · ${time}${sent}`
+})
+
+async function copyPreview() {
+  const ok = await copyText(previewFull.value)
+  if (ok) ElMessage.success({ message: '已复制', duration: 1200 })
+  else ElMessage.warning('浏览器不允许写剪贴板，请手动选中复制')
+}
+
+async function sendLocal() {
+  try {
+    await readLocalNow()
+    ElMessage.success({ message: '已发送到设备当前输入框', duration: 1500 })
+  } catch (err) {
+    ElMessage.error(err.message || '发送失败')
+  }
 }
 
 async function saveShot() {
@@ -228,6 +305,110 @@ async function screenAction(action) {
   border-radius: 6px;
   padding: 4px 8px;
   line-height: 1.5;
+}
+
+.clip-block {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #dbe3ec;
+}
+
+.clip-block.on {
+  border-top-color: #c7e9e7;
+}
+
+.clip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.clip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  /* 侧栏最窄只有 344px：宁可让按钮换行，也别把整块撑出卡片 */
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.clip-side {
+  font-size: 11.5px;
+  color: #0b8480;
+  white-space: nowrap;
+}
+
+.clip-state {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-row .el-button {
+  margin-left: 0;
+  padding: 0 4px;
+  height: auto;
+  font-size: 11.5px;
+}
+
+.clip-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  background: #f8fafc;
+  border: 1px solid #eef2f7;
+  border-radius: 6px;
+  padding: 4px 7px;
+  margin: 2px 0 3px;
+}
+
+.clip-preview .mono {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: #334155;
+  line-height: 1.5;
+  max-height: 63px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.clip-tip {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #b45309;
+  background: #fffbeb;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.clip-tip.error {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.clip-tip.muted {
+  color: #94a3b8;
+  background: transparent;
+  padding: 2px 0 0;
 }
 
 .info-grid {
