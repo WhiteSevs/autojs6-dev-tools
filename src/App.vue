@@ -308,6 +308,7 @@
       <div class="app-body">
         <!-- 主区 -->
         <div class="workspace">
+          <div class="stage-col">
           <div
             class="stage-panel"
             :class="{ 'drop-active': dragOver }"
@@ -332,6 +333,10 @@
               :color-format="colorFormat"
               :auto-resume="autoResume"
               :live-touch="liveTouch"
+              :nodes="hierNodes"
+              :node-index="nodeIndex"
+              :node-boxes="nodeBoxes"
+              :windows="otherWindows"
               :empty-title="imageMode ? '还没有载入图片' : '等待画面…'"
               :empty-desc="
                 imageMode ? '点「选择图片」，或把图片直接拖到这个区域' : '正在连接设备并拉取屏幕，稍候片刻'
@@ -339,6 +344,8 @@
               @update:region="setRegion"
               @clear-region="clearRegion"
               @update:offset-picking="(v) => (offsetPicking = v)"
+              @update:node-boxes="setNodeBoxes"
+              @select-node="onSelectNode"
               @pick="onPick"
               @pick-offset="onPickOffset"
               @interact="freezeFrame"
@@ -351,6 +358,32 @@
               <el-icon :size="30"><PictureFilled /></el-icon>
               <span>松开鼠标载入图片</span>
             </div>
+          </div>
+
+          <!-- 控件树抽屉：只在控件树模式下出现，拖着上边缘可以改高度 -->
+          <NodeTree
+            v-if="mode === 'node'"
+            v-model:height="nodeDrawerHeight"
+            :nodes="hierNodes"
+            :selected="nodeIndex"
+            :loading="hierLoading"
+            :error="hierError"
+            :focus="hierFocus"
+            :stats="hierStats"
+            :fetched-at="hierAt"
+            :xml="hierXml"
+            :demo="hierDemo"
+            :snaps="hierSnaps"
+            :snap-id="hierSnapId"
+            :stale="hierStale"
+            :windows="otherWindows"
+            :device-w="deviceW"
+            :device-h="deviceH"
+            @select="selectNode"
+            @refresh="loadHierarchy()"
+            @view-snapshot="viewSnapshot"
+            @back-latest="backToLatest"
+          />
           </div>
 
           <aside class="side-panel">
@@ -373,7 +406,7 @@
               @update:picking="(v) => (offsetPicking = v)"
             />
             <ColorPanel
-              v-else
+              v-else-if="mode === 'color'"
               :anchor="anchor"
               :color="searchColor"
               :threshold="threshold"
@@ -392,8 +425,23 @@
               @clear="clearAnchorAndResume"
               @pick="onPick"
             />
+            <NodePanel
+              v-else
+              :node="activeNode"
+              :index="nodeIndex"
+              :total="hierNodes.length"
+              :nodes="hierNodes"
+              :focus="hierFocus"
+              :demo="isDemo"
+              @use-region="useNodeRegion"
+              @use-anchor="useNodeAnchor"
+              @tap="tapNode"
+              @long-press="longPressNode"
+              @input-text="inputNodeText"
+            />
+            <!-- 控件树模式下画面不接收触控、也不取色，设备操作区留着只会干扰读属性 -->
             <DevicePanel
-              v-if="!imageMode"
+              v-if="!imageMode && mode !== 'node'"
               :serial="serial"
               :info="info"
               :anchor="anchor"
@@ -401,7 +449,7 @@
               :live-touch="liveTouch"
               @update:live-touch="setLiveTouch"
             />
-            <div v-else class="panel-card">
+            <div v-else-if="imageMode" class="panel-card">
               <div class="panel-head">
                 <span class="panel-head-icon"><el-icon><Picture /></el-icon></span>
                 <span class="panel-title">图片信息</span>
@@ -479,7 +527,11 @@
           </span>
           <span v-if="hoverText" class="mono">光标 {{ hoverText }}</span>
           <span v-if="lastError" class="err-text">{{ lastError }}</span>
-          <span style="margin-left: auto" v-if="region" class="mono">
+          <span v-if="mode === 'node' && activeNode" style="margin-left: auto" class="mono">
+            控件 #{{ nodeIndex }} · {{ activeNode.short }} · {{ activeNode.bounds.w }} × {{ activeNode.bounds.h }}
+            @ {{ activeNode.bounds.x }}, {{ activeNode.bounds.y }}
+          </span>
+          <span :style="mode === 'node' && activeNode ? '' : 'margin-left: auto'" v-if="region" class="mono">
             区域 [{{ region.x }}, {{ region.y }}, {{ region.w }}, {{ region.h }}]
             <template v-if="offsetPicking"> · 取点中…</template>
             <template v-else-if="offsets.length"> · 偏移 {{ offsets.length }} 个</template>
@@ -516,11 +568,24 @@ import ScreenStage from './components/ScreenStage.vue'
 import RegionPanel from './components/RegionPanel.vue'
 import ColorPanel from './components/ColorPanel.vue'
 import DevicePanel from './components/DevicePanel.vue'
+import NodePanel from './components/NodePanel.vue'
+import NodeTree from './components/NodeTree.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import { useStream } from './composables/useStream'
 import { api, copyImageToClipboard, copyText, downloadBlob, shotBlob } from './api'
 import { formatColor, formatExample, nextFormat, normalizeFormat } from './utils/color'
 import { formatRegionText, parseRegion } from './utils/region'
+import {
+  diffTrees,
+  explainDumpFailure,
+  hitTest,
+  notableWindows,
+  parseFocus,
+  parseHierarchyXml,
+  parseWindows,
+  treeStats,
+  windowAt,
+} from './utils/hierarchy'
 import {
   DEFAULT_COORD_TEMPLATE,
   coordFormatExample,
@@ -1270,6 +1335,11 @@ function onFreezeAction() {
 function syncFreezeOnModeChange(next, prev) {
   if (!autoResume.value || imageMode.value) return
   if (frozenReason.value === 'lost') return
+  // 控件树的冻结是模式带出来的（bounds 要对着那一刻的画面），离开就还给实时
+  if (prev === 'node' && next !== 'node') {
+    if (frozen.value) resumeLive()
+    return
+  }
   if (next === 'region' && prev === 'color') {
     // 带着锚点从取色切回框选：之前的冻结是取色的产物，先恢复实时
     if (frozen.value && anchor.value) resumeLive()
@@ -1762,6 +1832,9 @@ function setSource(next) {
     frozen.value = false
     frozenReason.value = ''
     streamError.value = ''
+    // 图片没有界面层级：控件树模式在这里没有意义，退回框选
+    if (mode.value === 'node') mode.value = 'region'
+    resetHierarchy()
     stream.close()
     if (!imageInfo.value) openImagePicker()
     return
@@ -1813,6 +1886,268 @@ function onPickOffset(pt) {
   ]
 }
 
+/* ------------------------------ 控件树 ------------------------------ */
+/**
+ * 控件树的抓取与选取。
+ *
+ * 一条硬约束：dump 出来的 bounds 只对应「抓取那一刻」的画面。
+ * 所以进模式即冻结、抓完也冻结；界面变了必须重新抓，
+ * 否则框和画面对不上，看起来像坐标算错了。
+ */
+const NODE_DRAWER_KEY = 'autojs6.nodeDrawerHeight'
+const NODE_BOXES_KEY = 'autojs6.nodeBoxes'
+/** 留几份快照：够「抓一次 → 操作一下 → 再抓一次」对比就行，再多纯占内存 */
+const HIER_HISTORY_MAX = 4
+
+/** 扁平节点数组（parseHierarchyXml 的产物），下标就是节点 id */
+const hierNodes = shallowRef([])
+const hierXml = ref('')
+const hierLoading = ref(false)
+const hierError = ref('')
+const hierFocus = ref({ package: '', activity: '' })
+const hierAt = ref(0)
+/** true = 这份树来自演示模式的内置假数据 */
+const hierDemo = ref(false)
+/** 最近几份快照，最新的在前 —— 每份自带 nodes / xml，切回去看不用重新抓 */
+const hierSnaps = shallowRef([])
+/** 当前正在看哪一份（画的是历史快照时要提醒，别当成当前界面） */
+const hierSnapId = ref('')
+/** 这份树对应的窗口清单（dumpsys window）：用来标注「别的窗口不在这里」 */
+const hierWindows = shallowRef([])
+const nodeIndex = ref(-1)
+const nodeBoxes = ref(readNodeBoxes())
+const nodeDrawerHeight = ref(readNodeDrawerHeight())
+
+const hierStats = computed(() => treeStats(hierNodes.value))
+const activeNode = computed(() => (nodeIndex.value >= 0 ? hierNodes.value[nodeIndex.value] || null : null))
+/** 正在看历史快照：此时画面上的框已经不代表当前界面了 */
+const hierStale = computed(() => hierSnaps.value.length > 0 && hierSnapId.value !== hierSnaps.value[0]?.id)
+/** 画面里还有别的窗口（分屏另一半 / 悬浮窗 / 输入法）：它们不在这份控件树里 */
+const otherWindows = computed(() =>
+  notableWindows(hierWindows.value, hierFocus.value.window, hierNodes.value[0]?.bounds),
+)
+
+function readNodeBoxes() {
+  try {
+    return localStorage.getItem(NODE_BOXES_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function setNodeBoxes(v) {
+  nodeBoxes.value = !!v
+  try {
+    localStorage.setItem(NODE_BOXES_KEY, v ? '1' : '0')
+  } catch {}
+}
+
+function readNodeDrawerHeight() {
+  try {
+    const n = Number(localStorage.getItem(NODE_DRAWER_KEY))
+    if (Number.isFinite(n) && n >= 120) return n
+  } catch {}
+  // 没存过就按窗口高度给个比例：固定 300px 在矮窗口里会吃掉半个画面
+  return Math.max(180, Math.round((window.innerHeight || 800) * 0.38))
+}
+
+watch(nodeDrawerHeight, (v) => {
+  try {
+    localStorage.setItem(NODE_DRAWER_KEY, String(Math.round(v)))
+  } catch {}
+})
+
+/** 切设备 / 换数据源时把控件树清掉：旧树的 bounds 对新画面毫无意义 */
+function resetHierarchy() {
+  hierNodes.value = []
+  hierXml.value = ''
+  hierError.value = ''
+  hierFocus.value = { package: '', activity: '' }
+  hierAt.value = 0
+  hierDemo.value = false
+  hierSnaps.value = []
+  hierSnapId.value = ''
+  hierWindows.value = []
+  nodeIndex.value = -1
+}
+
+/** 窗口清单里标出「哪个是当前活跃的」：dumpsys 的窗口名和 mCurrentFocus 里的那个同名 */
+function readWindows(text, focus) {
+  const list = parseWindows(text)
+  for (const w of list) w.focused = !!focus?.window && w.name === focus.window
+  return list
+}
+
+/** 把某一份快照挂到画面上（历史快照也能看，只是会提示「不是当前界面」） */
+function showSnapshot(snap) {
+  if (!snap) return
+  hierNodes.value = snap.nodes
+  hierXml.value = snap.xml
+  hierFocus.value = snap.focus
+  hierAt.value = snap.at
+  hierDemo.value = snap.demo
+  hierWindows.value = snap.windows || []
+  hierSnapId.value = snap.id
+  // 默认选第一个能点的控件：一进来画面上就有框，不用先学会怎么点
+  nodeIndex.value = snap.nodes.findIndex((n) => n.clickable && n.area > 0)
+}
+
+function viewSnapshot(id) {
+  const snap = hierSnaps.value.find((s) => s.id === id)
+  if (snap) showSnapshot(snap)
+}
+
+/** 回到最新那份（并不重新抓，只是切回视图） */
+function backToLatest() {
+  viewSnapshot(hierSnaps.value[0]?.id)
+}
+
+/** 抓一次界面层级（uiautomator dump），解析后整棵替换 */
+async function loadHierarchy({ silent = false } = {}) {
+  if (hierLoading.value) return
+  if (imageMode.value) {
+    hierError.value = '图片数据源没有控件树，切回设备后再抓'
+    return
+  }
+  const target = activeSerial.value
+  if (!target) {
+    hierError.value = '还没有选择设备'
+    return
+  }
+  hierLoading.value = true
+  hierError.value = ''
+  try {
+    const res = await api.hierarchy(target)
+    if (!res?.xml) throw new Error(explainDumpFailure(res?.log))
+    const tree = parseHierarchyXml(res.xml)
+    const focusNow = parseFocus(res.focusText)
+    const previous = hierSnaps.value[0]
+    const snap = {
+      id: Date.now().toString(36),
+      at: Date.now(),
+      xml: res.xml,
+      nodes: tree.nodes,
+      focus: focusNow,
+      windows: readWindows(res.windowsText, focusNow),
+      demo: !!res.demo,
+      // 和上一份比「多了谁、少了谁」：判断页面到底切没切，比肉眼扫树靠谱
+      diff: previous ? diffTrees(previous.nodes, tree.nodes) : null,
+    }
+    hierSnaps.value = [snap, ...hierSnaps.value].slice(0, HIER_HISTORY_MAX)
+    showSnapshot(snap)
+    lastError.value = ''
+    if (!silent) {
+      const delta = snap.diff ? ` · 比上一份 +${snap.diff.addedCount} / -${snap.diff.removedCount}` : ''
+      // dump 等不到界面静止时会在设备侧自动重试，成功了几次要说一声，别让用户以为一次就过了
+      const retry =
+        res.attempts > 1 ? ` · 第 ${res.attempts} 次重试成功${res.compressed ? '（精简模式，节点会少一些）' : ''}` : ''
+      ElMessage.success({
+        message: `控件树已就绪：${tree.count} 个节点（${res.ms || 0} ms）${delta}${retry}`,
+        duration: 1800,
+      })
+    }
+    // dump 期间界面是静止的，抓完顺手冻住，保证框和画面是同一时刻的
+    if (!imageMode.value && !frozen.value) freezeFrame()
+  } catch (err) {
+    // 抓失败时保留上一份树：留着还能对照，只是上面挂一条错误提示
+    hierError.value = err.message || '抓取失败'
+    if (!silent) ElMessage.error(hierError.value)
+  } finally {
+    hierLoading.value = false
+  }
+}
+
+/** 切到控件树模式：先冻画面（触控和它互斥），没抓过就顺手抓一次 */
+function enterNodeMode() {
+  if (liveTouch.value) setLiveTouch(false)
+  if (!imageMode.value && !frozen.value) freezeFrame()
+  if (!hierNodes.value.length && !hierLoading.value) loadHierarchy({ silent: true })
+}
+
+/** 画面上单击：取包含该点、面积最小的节点（devtools 的「检查元素」语义） */
+function onSelectNode({ x, y }) {
+  // 点在别的窗口上（分屏另一半 / 悬浮窗 / 输入法）：树里没有它的控件，
+  // 硬选一个同位置的节点会给出完全错误的选择器，所以这里直接说明情况
+  const win = windowAt(otherWindows.value, x, y)
+  if (win) {
+    ElMessage.info({
+      message: `这块画面属于另一个窗口（${win.pkg}），控件树只包含活跃窗口：先点它让它获得焦点，再点「重新抓取」`,
+      duration: 2800,
+    })
+    return
+  }
+  const i = hitTest(hierNodes.value, x, y)
+  if (i >= 0) nodeIndex.value = i
+}
+
+/** 抽屉里点一行 */
+function selectNode(i) {
+  nodeIndex.value = i
+}
+
+/** 控件 → 选区：bounds 直接灌进现有区域系统，接着就能导出模板图 / 生成 findImage 代码 */
+function useNodeRegion() {
+  const n = activeNode.value
+  if (!n) return
+  setRegion({ x: n.bounds.x, y: n.bounds.y, w: n.bounds.w, h: n.bounds.h })
+  mode.value = 'region'
+}
+
+/** 控件 → 锚点：拿中心点取色并顺手全屏找色 */
+async function useNodeAnchor() {
+  const n = activeNode.value
+  if (!n) return
+  mode.value = 'color'
+  await onPick({ x: n.cx, y: n.cy })
+}
+
+/** 直接点这个控件（input tap 中心点） */
+async function tapNode() {
+  const n = activeNode.value
+  if (!n || !serial.value) return
+  try {
+    await api.tap(serial.value, n.cx, n.cy)
+    ElMessage.success({ message: `已点击 ${n.cx}, ${n.cy}`, duration: 1200 })
+  } catch (err) {
+    ElMessage.error(`点击失败：${err.message}`)
+  }
+}
+
+/**
+ * 长按控件。
+ * 用「原地不动的 swipe」而不是 draganddrop：后者一定会先长按再拖走，
+ * 这里只想触发长按（上下文菜单 / 选择模式），原地 swipe 是 Android 上最稳的写法。
+ */
+async function longPressNode() {
+  const n = activeNode.value
+  if (!n || !serial.value) return
+  try {
+    await api.swipe({ serial: serial.value, x1: n.cx, y1: n.cy, x2: n.cx, y2: n.cy, duration: 800 })
+    ElMessage.success({ message: `已长按 ${n.cx}, ${n.cy}`, duration: 1200 })
+  } catch (err) {
+    ElMessage.error(`长按失败：${err.message}`)
+  }
+}
+
+/**
+ * 向控件输入文本。
+ * Android 10 起 adb 拼不出 ClipData，写不了设备剪贴板，所以走「先点一下聚焦 → input text 注入」，
+ * 和剪贴板共享的「本机 → 设备」是同一条路（只对 ASCII 有效，中文会被后端拦下来并给出说明）。
+ */
+async function inputNodeText(text) {
+  const n = activeNode.value
+  if (!n || !serial.value || !text) return
+  try {
+    await api.tap(serial.value, n.cx, n.cy)
+    // 给系统一点时间把焦点交给输入框，否则 input text 会打在上一个焦点上
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    await api.clipboardWrite(serial.value, text)
+    ElMessage.success({ message: '已输入到设备当前焦点', duration: 1400 })
+  } catch (err) {
+    ElMessage.error(`输入失败：${err.message}`)
+  }
+}
+
 watch(region, (val) => {
   // 区域被清掉后，偏移点失去参照基点，一起清空
   if (!val) {
@@ -1824,6 +2159,7 @@ watch(region, (val) => {
 watch(mode, (val, old) => {
   if (val !== 'region') offsetPicking.value = false
   syncFreezeOnModeChange(val, old)
+  if (val === 'node') enterNodeMode()
 })
 
 /* ------------------------------ 取色与找色 ------------------------------ */
@@ -1953,6 +2289,7 @@ watch(serial, async (val) => {
   region.value = null
   findResult.value = null
   clearAnchor()
+  resetHierarchy()
   frozen.value = false
   frozenReason.value = ''
   if (imageMode.value) return

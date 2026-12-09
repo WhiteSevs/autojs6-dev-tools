@@ -12,6 +12,7 @@ import {
   renderDemoFrame,
 } from './frame.js'
 import { fitRecordSize, looksLikeArgError } from './record.js'
+import { readHierarchy } from './hierarchy.js'
 import { closeAllTouches, releaseTouch, touchEvent } from './touch.js'
 
 const DEMO_SERIAL = 'demo'
@@ -621,6 +622,27 @@ async function handleApi(req, res, url) {
       height: normalized.height,
       format: normalized.format,
       bytes: normalized.buffer.length,
+    })
+  }
+
+  /**
+   * 控件树：一次 shell 往返拿 uiautomator dump + 当前焦点窗口。
+   * 抓失败也返回 200 —— 接口本身是通的，能不能抓到由前端按 log 解释，
+   * 这样两条引擎对「失败」的处理完全一致（USB 直连那边也这么判）。
+   */
+  if (p === '/api/hierarchy' && req.method === 'POST') {
+    const body = await readBody(req)
+    const r = await readHierarchy(body.serial || DEMO_SERIAL)
+    return sendJson(res, {
+      ok: true,
+      xml: r.xml,
+      focusText: r.focusText,
+      windowsText: r.windowsText,
+      attempts: r.attempts,
+      compressed: r.compressed,
+      log: r.log,
+      ms: r.ms,
+      bytes: r.bytes,
     })
   }
 

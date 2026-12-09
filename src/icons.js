@@ -10,6 +10,8 @@
  */
 import {
   Aim,
+  ArrowDown,
+  ArrowRight,
   Camera,
   CircleCheck,
   CircleClose,
@@ -43,8 +45,10 @@ import {
   Search,
   Select,
   Setting,
+  Share,
   Unlock,
   Upload,
+  WarningFilled,
   VideoCamera,
   VideoPlay,
   View,
@@ -55,6 +59,8 @@ import {
 /** 组件名 -> 组件，键名必须和模板里用的标签名一致 */
 export const icons = {
   Aim,
+  ArrowDown,
+  ArrowRight,
   Camera,
   CircleCheck,
   CircleClose,
@@ -88,8 +94,10 @@ export const icons = {
   Search,
   Select,
   Setting,
+  Share,
   Unlock,
   Upload,
+  WarningFilled,
   VideoCamera,
   VideoPlay,
   View,

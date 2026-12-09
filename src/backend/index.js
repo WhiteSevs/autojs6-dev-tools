@@ -7,6 +7,7 @@
  * 两条路的返回值形状完全一致，所以组件只认 api.*，不关心背后是谁。
  */
 import { http, httpShotBlob } from './http.js'
+import { DEMO_SERIAL } from './local/demo.js'
 import * as local from './local/index.js'
 import { restoreStayAwake } from './local/screen.js'
 import { isLocalEngine, readSavedEngine, runtime, saveEngine } from './runtime.js'
@@ -100,6 +101,11 @@ export const api = {
   connect: (address) => (isLocalEngine() ? unsupportedWireless() : http.connect(address)),
   disconnect: (address) => (isLocalEngine() ? unsupportedWireless() : http.disconnect(address)),
   info: (serial, options) => (isLocalEngine() ? local.info(serial, options) : http.info(serial)),
+  /**
+   * 控件树。演示模式无论选中哪条引擎都走前端的假树 ——
+   * 没必要让服务端也维护一份假 dump，两边迟早不一致。
+   */
+  hierarchy: (serial) => (serial === DEMO_SERIAL || isLocalEngine() ? local.hierarchy(serial) : http.hierarchy(serial)),
   pixel: (serial, x, y, frameId, fresh) =>
     isLocalEngine() ? local.pixel(serial, x, y, frameId, fresh) : http.pixel(serial, x, y, frameId, fresh),
   findColor: (payload) => (isLocalEngine() ? local.findColor(payload) : http.findColor(payload)),

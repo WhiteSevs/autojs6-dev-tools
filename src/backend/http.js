@@ -57,6 +57,8 @@ export const http = {
   /** 让服务端执行 adb kill-server：USB 接口被 adb server 握着时 WebUSB claim 不到 */
   releaseAdb: () => post('/api/release-adb'),
   info: (serial) => request(`/api/info?serial=${encodeURIComponent(serial)}`),
+  /** 控件树：返回 { ok, xml, focusText, log, ms }，XML 由前端解析 */
+  hierarchy: (serial) => post('/api/hierarchy', { serial }),
   pixel: (serial, x, y, frameId, fresh) =>
     post('/api/pick', { serial, x: Math.round(x), y: Math.round(y), frameId, fresh: !!fresh }),
   findColor: (payload) => post('/api/findColor', payload),

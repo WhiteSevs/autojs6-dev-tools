@@ -40,8 +40,20 @@
         <button :class="{ active: mode === 'color' }" @click="$emit('update:mode', 'color')">
           <el-icon><Aim /></el-icon> 锚点取色
         </button>
+        <button
+          :class="{ active: mode === 'node' }"
+          :title="nodes.length ? '控件树（3）：单击画面选中控件' : '控件树（3）：还没有层级，点一下会先抓一次'"
+          @click="$emit('update:mode', 'node')"
+        >
+          <el-icon><Share /></el-icon> 控件树
+        </button>
       </div>
       <div class="tool-sep" />
+      <el-tooltip v-if="mode === 'node'" content="显示全部控件边框（可点击=青色 / 可滚动=橙色）" placement="bottom">
+        <button class="icon-btn" :class="{ active: nodeBoxes }" @click="$emit('update:nodeBoxes', !nodeBoxes)">
+          <el-icon><FullScreen /></el-icon>
+        </button>
+      </el-tooltip>
       <el-tooltip content="显示坐标网格（G）" placement="bottom">
         <button class="icon-btn" :class="{ active: showGrid }" @click="toggleGrid">
           <el-icon><Grid /></el-icon>
@@ -117,6 +129,15 @@
           <span><span class="kbd">Ctrl</span>+<span class="kbd">S</span> 保存 / <span class="kbd">Ctrl</span>+<span class="kbd">C</span> 复制{{ region ? '区域图' : '整屏' }}</span>
         </template>
       </template>
+      <template v-else-if="mode === 'node'">
+        <span><b>单击</b>画面选中控件（取最深的那一层）</span>
+        <span class="dot">·</span>
+        <span>抽屉里点任意一行也能选中，两边同步</span>
+        <span class="dot">·</span>
+        <span><span class="kbd">1</span><span class="kbd">2</span><span class="kbd">3</span> 切换模式</span>
+        <span class="dot">·</span>
+        <span>画面停在抓取那一刻，改界面后点「重新抓取」</span>
+      </template>
       <template v-else>
         <span><b>移动</b>查看放大镜，<b>单击</b>拾取锚点颜色</span>
         <span class="dot">·</span>
@@ -161,6 +182,14 @@ const props = defineProps({
   autoResume: { type: Boolean, default: true },
   /** 实时触控：把画面上的手势直接转发给真机（录屏模式用） */
   liveTouch: { type: Boolean, default: false },
+  /** 控件树（mode = 'node'）：扁平节点数组，bounds 是设备像素 */
+  nodes: { type: Array, default: () => [] },
+  /** 当前选中的节点下标（-1 = 没选） */
+  nodeIndex: { type: Number, default: -1 },
+  /** 是否画出整棵树的边框 */
+  nodeBoxes: { type: Boolean, default: false },
+  /** 画面里其它窗口（分屏 / 悬浮窗 / 输入法）：只画边界，控件树里没有它们 */
+  windows: { type: Array, default: () => [] },
   emptyTitle: { type: String, default: '等待画面…' },
   emptyDesc: { type: String, default: '正在连接设备并拉取屏幕，稍候片刻' },
 })
@@ -179,6 +208,8 @@ const emit = defineEmits([
   'hover',
   'request-original',
   'clear-region',
+  'update:nodeBoxes',
+  'select-node',
 ])
 
 const stageRef = ref(null)
@@ -413,13 +444,18 @@ function render() {
 
   if (showGrid.value) drawGrid(o)
 
-  if (props.region) drawRegion(props.region, !props.offsetPicking)
-  if (props.region && props.offsets?.length) drawOffsets(props.region, props.offsets)
-  if (props.region && props.offsetPicking) drawPickPreview(props.region)
+  // 控件树模式下选区不可拖动，再画出来只会和控件框叠在一起，反倒看不清
+  const showRegion = props.region && props.mode !== 'node'
+  if (showRegion) drawRegion(props.region, !props.offsetPicking)
+  if (showRegion && props.offsets?.length) drawOffsets(props.region, props.offsets)
+  if (showRegion && props.offsetPicking) drawPickPreview(props.region)
   if (props.matches?.length) drawMatches()
   if (props.anchor) drawAnchor(props.anchor)
+  if (props.mode === 'node' && props.windows?.length) drawWindows()
+  if (props.mode === 'node' && props.nodes?.length) drawNodes()
 
   if (props.mode === 'color' && hoverDev.value) drawLoupe()
+  if (props.mode === 'node' && hoverDev.value) drawCrosshair()
 
   // 取点时也要十字线：此时画面常被冻结，但取点仍需要精确对位
   if (props.mode === 'region' && (props.offsetPicking || (!props.region && !props.frozen))) drawCrosshair()
@@ -460,6 +496,129 @@ function drawGrid(o) {
     ctx.fillText(String(y), o.x - 5, sy + 4)
   }
   ctx.restore()
+}
+
+/**
+ * 控件树边框。
+ * 默认只画「选中控件 + 它的祖先链」——整棵树一次性画出来会糊成一片；
+ * 打开「全部边框」时按语义上色：可点击 = 青、可滚动 = 橙、其余 = 浅灰。
+ */
+/**
+ * 其它窗口的边界（分屏另一半 / 悬浮窗 / 输入法）。
+ * 用紫色虚线 + 包名角标，和控件树的青色框区分开；
+ * 点这些区域不会选控件（App 那边会拦下来并说明原因）。
+ */
+function drawWindows() {
+  const s = scale.value
+  for (const w of props.windows) {
+    const b = w.bounds
+    if (!b || b.w <= 0 || b.h <= 0) continue
+    const [x, y] = devToScreen(b.x, b.y)
+    const width = Math.max(2, b.w * s)
+    const height = Math.max(2, b.h * s)
+    ctx.save()
+    ctx.strokeStyle = 'rgba(124,58,237,0.85)'
+    ctx.lineWidth = 1.4
+    ctx.setLineDash([6, 4])
+    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(width) - 1, Math.round(height) - 1)
+    ctx.restore()
+    const name = String(w.pkg || w.name || '').split('.').slice(-2).join('.')
+    // 小窗口（悬浮球之类）的框只有十几个像素，角标压在框上会把框挡没，改放到上面
+    drawChip(x, height < 26 ? y - 22 : y + 3, `窗口 ${name}`, {
+      bg: 'rgba(124,58,237,0.92)',
+      color: '#fff',
+      font: 11,
+    })
+  }
+}
+
+function drawNodes() {
+  const nodes = props.nodes
+  if (!nodes?.length) return
+  const s = scale.value
+
+  if (props.nodeBoxes) {
+    ctx.save()
+    ctx.lineWidth = 1
+    for (const n of nodes) {
+      if (n.area <= 0) continue
+      const [x, y] = devToScreen(n.bounds.x, n.bounds.y)
+      ctx.strokeStyle = n.clickable
+        ? 'rgba(14,165,160,0.72)'
+        : n.scrollable
+          ? 'rgba(245,158,11,0.66)'
+          : 'rgba(100,116,139,0.28)'
+      ctx.strokeRect(
+        Math.round(x) + 0.5,
+        Math.round(y) + 0.5,
+        Math.max(1, Math.round(n.bounds.w * s) - 1),
+        Math.max(1, Math.round(n.bounds.h * s) - 1),
+      )
+    }
+    ctx.restore()
+  }
+
+  const sel = props.nodeIndex >= 0 ? nodes[props.nodeIndex] : null
+  if (!sel) return
+
+  // 祖先链：虚线框，一眼看出这个控件挂在哪几层里面
+  ctx.save()
+  ctx.setLineDash([4, 4])
+  ctx.lineWidth = 1
+  ctx.strokeStyle = 'rgba(14,165,160,0.42)'
+  let p = sel.parent
+  let guard = 0
+  while (p >= 0 && guard++ < 32) {
+    const anc = nodes[p]
+    if (anc.area > 0) {
+      const [ax, ay] = devToScreen(anc.bounds.x, anc.bounds.y)
+      ctx.strokeRect(
+        Math.round(ax) + 0.5,
+        Math.round(ay) + 0.5,
+        Math.max(1, Math.round(anc.bounds.w * s) - 1),
+        Math.max(1, Math.round(anc.bounds.h * s) - 1),
+      )
+    }
+    p = anc.parent
+  }
+  ctx.restore()
+
+  // 选中框：实线 + 四角加粗，缩得很小时也还能看见
+  const [x, y] = devToScreen(sel.bounds.x, sel.bounds.y)
+  const w = Math.max(2, sel.bounds.w * s)
+  const h = Math.max(2, sel.bounds.h * s)
+  ctx.save()
+  ctx.strokeStyle = '#0EA5A0'
+  ctx.lineWidth = 1.8
+  ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w) - 1, Math.round(h) - 1)
+  const c = 7
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  ctx.moveTo(x, y + c)
+  ctx.lineTo(x, y)
+  ctx.lineTo(x + c, y)
+  ctx.moveTo(x + w - c, y)
+  ctx.lineTo(x + w, y)
+  ctx.lineTo(x + w, y + c)
+  ctx.moveTo(x + w, y + h - c)
+  ctx.lineTo(x + w, y + h)
+  ctx.lineTo(x + w - c, y + h)
+  ctx.moveTo(x + c, y + h)
+  ctx.lineTo(x, y + h)
+  ctx.lineTo(x, y + h - c)
+  ctx.stroke()
+  ctx.restore()
+
+  const label = nodeChipText(sel)
+  const above = y - 25 >= 2
+  drawChip(x, above ? y - 25 : y + 3, label, { bg: 'rgba(14,165,160,0.94)', color: '#fff' })
+}
+
+/** 角标：类名 + 文本（密码框不显示明文） */
+function nodeChipText(n) {
+  const t = n.password ? '••••' : n.text || n.desc || ''
+  const text = t ? `${n.short} ${t}` : n.short
+  return text.length > 34 ? `${text.slice(0, 34)}…` : text
 }
 
 function drawRegion(region, dim = true) {
@@ -907,6 +1066,13 @@ function onPointerDown(ev) {
     return
   }
 
+  // 控件树模式：单击 = 选控件。命中测试放在 App 里（那边才有节点表），这里只给设备坐标
+  if (props.mode === 'node') {
+    emit('interact')
+    emit('select-node', { x: Math.round(dev.x), y: Math.round(dev.y) })
+    return
+  }
+
   if (props.mode === 'color') {
     emit('interact')
     emit('pick', { x: Math.floor(dev.x), y: Math.floor(dev.y) })
@@ -988,6 +1154,13 @@ function onPointerMove(ev) {
       panDrag.startPan.y + (ev.clientY - panDrag.startClient.y),
     )
     canvas.style.cursor = 'grabbing'
+    schedule()
+    return
+  }
+
+  // 控件树模式：不框选、不触控，光标保持十字等待点选
+  if (props.mode === 'node') {
+    canvas.style.cursor = 'crosshair'
     schedule()
     return
   }
@@ -1312,6 +1485,12 @@ function onKeyDown(ev) {
     emit('update:mode', 'color')
     return
   }
+  if (ev.key === '3') {
+    ev.preventDefault()
+    // 没抓过层级也放行：App 会在进入模式时先抓一次，不然这个键看起来是坏的
+    emit('update:mode', 'node')
+    return
+  }
   if (ev.key === 't' || ev.key === 'T') {
     ev.preventDefault()
     emit('update:showToolbar', !props.showToolbar)
@@ -1373,6 +1552,10 @@ watch(
   { deep: true },
 )
 watch(() => [props.meta?.deviceWidth, props.meta?.deviceHeight], schedule)
+
+// 控件树单独监听、不并进上面那个 deep 监视：一帧树上千个节点，deep 遍历会把框选拖动拖慢
+watch(() => props.nodes, schedule)
+watch(() => [props.nodeIndex, props.nodeBoxes, props.windows], schedule)
 </script>
 
 <style scoped>

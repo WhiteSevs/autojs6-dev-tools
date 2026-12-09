@@ -316,6 +316,15 @@ body {
   min-height: 0;
 }
 
+/* 画面 + 控件树抽屉的竖向容器：抽屉出现时画面自动让出高度 */
+.stage-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .stage-panel {
   flex: 1;
   min-width: 0;
@@ -700,6 +709,10 @@ body {
   .stage-panel {
     min-height: 44vh;
     flex: 0 0 44vh;
+  }
+
+  .stage-col {
+    flex: 0 0 auto;
   }
 
   .side-panel {

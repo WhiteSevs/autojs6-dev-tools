@@ -304,6 +304,9 @@ export async function clipboardWrite(serial, text) {
 /* ------------------------------ 供引擎切换复用 ------------------------------ */
 export { clearFrames }
 
+/** 控件树：抓 uiautomator dump（演示模式返回内置假树） */
+export { hierarchy } from './hierarchy.js'
+
 /** 页面卸载 / 切引擎：放掉 USB 接口与触摸通道 */
 export function dispose() {
   closeAllTouches()
